@@ -1,0 +1,54 @@
+name: Build iOS Unsigned IPA
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned iOS Release app
+        run: |
+          xcodebuild \
+            -project YuzaiPet.xcodeproj \
+            -scheme YuzaiPet \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Payload into unsigned IPA
+        run: |
+          set -euo pipefail
+          mkdir -p build/Payload
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 2 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: .app bundle not found"
+            exit 1
+          fi
+          echo "Found app bundle: $APP_PATH"
+          ls -la "$APP_PATH"
+          cp -R "$APP_PATH" build/Payload/
+          cd build
+          zip -r YuzaiPet-iOS-unsigned.ipa Payload
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: YuzaiPet-iOS-unsigned-ipa
+          path: build/YuzaiPet-iOS-unsigned.ipa
+          retention-days: 14

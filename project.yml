@@ -1,0 +1,42 @@
+name: YuzaiPet
+options:
+  bundleIdPrefix: com.yuzai
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+packages:
+  Lottie:
+    url: https://github.com/airbnb/lottie-spm.git
+    from: 4.5.0
+
+targets:
+  YuzaiPet:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: YuzaiPet
+        excludes:
+          - "**/*.md"
+    dependencies:
+      - package: Lottie
+        product: Lottie
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuzai.pet.ios
+        PRODUCT_NAME: YuzaiPet
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "鱼仔桌宠"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于与鱼嘟嘟进行语音对话"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于与鱼嘟嘟进行语音对话"
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_UIFileSharingEnabled: YES

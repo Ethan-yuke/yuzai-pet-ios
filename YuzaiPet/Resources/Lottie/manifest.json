@@ -1,0 +1,29 @@
+{
+  "format": "yzpet",
+  "schemaVersion": 1,
+  "id": "yududu_lottie_official",
+  "name": "鱼嘟嘟 · 矢量灵动版",
+  "author": "Yuzai Studio",
+  "version": "1.0.0",
+  "rendererKind": "LOTTIE_VECTOR",
+  "canvasSize": [512, 512],
+  "fps": 30,
+  "defaultFacing": "LEFT",
+  "previewFile": "preview.png",
+  "roaming": {
+    "enabledByDefault": true,
+    "walkSpeedDpPerSec": 36.0,
+    "walkDurationSec": [2.5, 5.0],
+    "restDurationSec": [10.0, 22.0],
+    "flipHorizontalOnRight": true
+  },
+  "states": {
+    "IDLE": "idle.json",
+    "WALK": "walk.json",
+    "HAPPY": "happy.json",
+    "TALK": "talk.json",
+    "SLEEPY": "sleep.json",
+    "MUSIC": "music.json",
+    "WORK": "talk.json"
+  }
+}
