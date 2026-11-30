@@ -2,27 +2,39 @@ import SwiftUI
 
 @main
 struct YuzaiPetApp: App {
-    @StateObject private var store = PetStore()
+    @StateObject private var vm = YuzaiAppViewModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                PetStageView()
-                    .tabItem {
-                        Label("陪伴屋", systemImage: "fish.fill")
-                    }
-                MemoryAndChatView()
-                    .tabItem {
-                        Label("记忆与对话", systemImage: "book.closed.fill")
-                    }
-                ThemeAndSettingsView()
-                    .tabItem {
-                        Label("主题与设置", systemImage: "slider.horizontal.3")
-                    }
+            ZStack {
+                // Invisible PiP display-layer host so iOS permits Picture-in-Picture from any screen
+                PiPHostView(displayLayer: vm.pipController.displayLayer)
+                    .frame(width: 120, height: 80)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+
+                MemoryBookRootView()
+                    .environmentObject(vm)
             }
-            .environmentObject(store)
-            .tint(store.currentTheme.accent)
-            .preferredColorScheme(store.currentTheme.isDark ? .dark : .light)
+            .onOpenURL { url in
+                vm.handleDeepLink(url)
+            }
+            .onChange(of: scenePhase) { newPhase in
+                switch newPhase {
+                case .active:
+                    vm.reloadFromDisk()
+                    vm.checkClipboardForCapture()
+                case .background:
+                    // Strict iOS compliance: immediately release microphone when leaving foreground
+                    vm.voiceEngine.releaseMicOnBackground()
+                    if !vm.config.keepVoicePlayingOnAutoHide {
+                        vm.voiceEngine.stopSpeaking()
+                    }
+                default:
+                    break
+                }
+            }
         }
     }
 }

@@ -1,0 +1,5 @@
+dist/
+build/
+*.xcodeproj/
+YuzaiPet/Info.plist
+

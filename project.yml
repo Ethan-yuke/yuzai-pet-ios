@@ -19,24 +19,64 @@ targets:
       - path: YuzaiPet
         excludes:
           - "**/*.md"
+          - "Info.plist"
     dependencies:
       - package: Lottie
         product: Lottie
+      - target: YuzaiPetWidget
+        embed: true
+    info:
+      path: YuzaiPet/Info.plist
+      properties:
+        CFBundleDisplayName: 鱼仔桌宠
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
+        UIBackgroundModes:
+          - audio
+        CFBundleURLTypes:
+          - CFBundleURLName: com.yuzai.pet.ios
+            CFBundleURLSchemes:
+              - yuzaipet
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSMicrophoneUsageDescription: 用于与鱼嘟嘟进行前台语音对话与听写
+        NSSpeechRecognitionUsageDescription: 用于将你的语音转为文字与鱼嘟嘟对话
+        NSPhotoLibraryUsageDescription: 用于从相册选择截图或图片存入随屏摘录并由鱼嘟嘟总结
+        NSPhotoLibraryAddUsageDescription: 用于按需导出或保存图片
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.yuzai.pet.ios
         PRODUCT_NAME: YuzaiPet
-        MARKETING_VERSION: "0.1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
         SWIFT_VERSION: "5.9"
         TARGETED_DEVICE_FAMILY: "1,2"
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: "鱼仔桌宠"
-        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于与鱼嘟嘟进行语音对话"
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于与鱼嘟嘟进行语音对话"
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
-        INFOPLIST_KEY_UIFileSharingEnabled: YES
+
+  YuzaiPetWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: YuzaiPetWidget
+        excludes:
+          - "Info.plist"
+    settings:
+      base:
+        INFOPLIST_FILE: YuzaiPetWidget/Info.plist
+        PRODUCT_BUNDLE_IDENTIFIER: com.yuzai.pet.ios.widget
+        PRODUCT_NAME: YuzaiPetWidget
+        MARKETING_VERSION: "0.2.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
