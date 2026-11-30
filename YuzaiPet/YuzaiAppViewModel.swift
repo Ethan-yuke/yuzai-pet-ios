@@ -111,6 +111,10 @@ final class YuzaiAppViewModel: ObservableObject {
             self.showToast("已从画中画回到对话，直接输入或点麦克风开聊")
         }
 
+        pipController.onStatusMessage = { [weak self] msg in
+            self?.showToast(msg)
+        }
+
         pipController.onPiPPlayPauseTapped = { [weak self] in
             guard let self else { return }
             let order: [PetAnimState] = [.idle, .happy, .music, .walk, .sleep]

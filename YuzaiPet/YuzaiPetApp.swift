@@ -7,15 +7,21 @@ struct YuzaiPetApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack {
-                // Invisible PiP display-layer host so iOS permits Picture-in-Picture from any screen
-                PiPHostView(displayLayer: vm.pipController.displayLayer)
-                    .frame(width: 120, height: 80)
-                    .opacity(0.01)
-                    .allowsHitTesting(false)
-
+            ZStack(alignment: .bottomTrailing) {
                 MemoryBookRootView()
                     .environmentObject(vm)
+
+                // Visible on-screen mini PiP source layer (alpha = 1.0, top of window)
+                // Required by iOS SpringBoard so AVPictureInPictureController starts reliably & floats over other apps
+                PiPHostView(controller: vm.pipController)
+                    .frame(width: 54, height: 36)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.12), lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.14), radius: 4, y: 2)
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 74)
+                    .onTapGesture {
+                        vm.pipController.togglePiP()
+                    }
             }
             .onOpenURL { url in
                 vm.handleDeepLink(url)

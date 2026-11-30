@@ -273,7 +273,6 @@ struct MemoryBookRootView: View {
                     if vm.pipController.isPiPSupported {
                         Button {
                             vm.pipController.togglePiP()
-                            vm.showToast(vm.pipController.isPiPActive ? "已关闭画中画悬浮" : "已开启画中画悬浮陪伴")
                         } label: {
                             Image(systemName: vm.pipController.isPiPActive ? "pip.exit" : "pip.enter")
                                 .font(.system(size: 16, weight: .medium))

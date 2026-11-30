@@ -6,17 +6,20 @@ import SwiftUI
 import UIKit
 
 /// Live Picture-in-Picture (PiP) floating companion controller using AVPictureInPictureController
-/// + AVSampleBufferDisplayLayer. Keeps Yududu animated on top of Home Screen & any other app!
-/// Tapping the PiP restore icon immediately returns to YuzaiPet and triggers chat/voice input.
+/// + AVSampleBufferDisplayLayer with IOSurface-backed CVPixelBuffers (required by SpringBoard PiP).
 @MainActor
 final class PiPPetController: NSObject, ObservableObject {
     @Published var isPiPActive: Bool = false
+    @Published var isPiPPossible: Bool = false
     @Published var isPiPSupported: Bool = AVPictureInPictureController.isPictureInPictureSupported()
+    @Published var lastError: String? = nil
 
     let displayLayer = AVSampleBufferDisplayLayer()
     private var pipController: AVPictureInPictureController?
+    private var possibleObserver: NSKeyValueObservation?
     private var renderTimer: Timer?
     private var frameTick: Double = 0
+    private var isLayerAttached = false
 
     // Live state read on each rendered PiP frame
     var currentState: PetAnimState = .idle
@@ -26,15 +29,36 @@ final class PiPPetController: NSObject, ObservableObject {
 
     var onRestoreForChat: (() -> Void)?
     var onPiPPlayPauseTapped: (() -> Void)?
+    var onStatusMessage: ((String) -> Void)?
 
     override init() {
         super.init()
         displayLayer.videoGravity = .resizeAspect
-        setupController()
+        configureTimebase()
     }
 
-    private func setupController() {
+    private func configureTimebase() {
+        var tb: CMTimebase?
+        if CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: CMClockGetHostTimeClock(),
+            timebaseOut: &tb
+        ) == noErr, let timebase = tb {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(CMClockGetHostTimeClock()))
+            CMTimebaseSetRate(timebase, rate: 1.0)
+            displayLayer.controlTimebase = timebase
+        }
+    }
+
+    /// Called once `displayLayer` is actually attached to a visible on-screen UIView in the key window.
+    func attachToWindowIfNeeded() {
+        guard !isLayerAttached else { return }
+        isLayerAttached = true
         guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+
+        prepareAudioSessionForPiP()
+        enqueueFrame()
+
         let contentSource = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: displayLayer,
             playbackDelegate: self
@@ -43,8 +67,13 @@ final class PiPPetController: NSObject, ObservableObject {
         ctrl.delegate = self
         ctrl.canStartPictureInPictureAutomaticallyFromInline = true
         pipController = ctrl
-        // Seed initial frames so PiP has valid video dimensions ready immediately
-        enqueueFrame()
+
+        possibleObserver = ctrl.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] controller, _ in
+            let possible = controller.isPictureInPicturePossible
+            Task { @MainActor in
+                self?.isPiPPossible = possible
+            }
+        }
         startRenderLoop()
     }
 
@@ -53,50 +82,89 @@ final class PiPPetController: NSObject, ObservableObject {
     }
 
     func togglePiP() {
-        guard let ctrl = pipController else { return }
+        attachToWindowIfNeeded()
+        guard let ctrl = pipController else {
+            onStatusMessage?("当前设备暂不支持系统画中画")
+            return
+        }
         if ctrl.isPictureInPictureActive {
             ctrl.stopPictureInPicture()
         } else {
-            prepareAudioSessionForPiP()
-            enqueueFrame()
-            ctrl.startPictureInPicture()
+            startPiP()
         }
     }
 
     func startPiP() {
-        guard let ctrl = pipController, !ctrl.isPictureInPictureActive else { return }
+        attachToWindowIfNeeded()
+        guard let ctrl = pipController else {
+            onStatusMessage?("画中画控制器尚未就绪")
+            return
+        }
+        guard !ctrl.isPictureInPictureActive else { return }
+
         prepareAudioSessionForPiP()
         enqueueFrame()
-        ctrl.startPictureInPicture()
+        ctrl.invalidatePlaybackState()
+
+        if ctrl.isPictureInPicturePossible {
+            ctrl.startPictureInPicture()
+        } else {
+            // Feed a few fresh frames and retry briefly after SpringBoard registers the visible layer
+            Task {
+                for _ in 0..<6 {
+                    enqueueFrame()
+                    ctrl.invalidatePlaybackState()
+                    try? await Task.sleep(nanoseconds: 180_000_000)
+                    if ctrl.isPictureInPicturePossible {
+                        ctrl.startPictureInPicture()
+                        return
+                    }
+                }
+                ctrl.startPictureInPicture()
+                if !ctrl.isPictureInPictureActive {
+                    self.lastError = "系统未弹出画中画，请检查 iPad 设置 → 通用 → 画中画 是否已开启"
+                    self.onStatusMessage?(self.lastError!)
+                }
+            }
+        }
     }
 
     func stopPiP() {
         pipController?.stopPictureInPicture()
     }
 
+    /// CRITICAL iOS rule: AVAudioSession MUST use `.playback` WITHOUT `.mixWithOthers`,
+    /// otherwise SpringBoard refuses to start or immediately dismisses Picture-in-Picture.
     private func prepareAudioSessionForPiP() {
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
-        try? session.setActive(true)
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback, options: [])
+            try session.setActive(true)
+        } catch {
+            lastError = "音频会话准备失败：\(error.localizedDescription)"
+        }
     }
 
     private func startRenderLoop() {
         renderTimer?.invalidate()
-        // 15fps when PiP active (crisp smooth floating companion, ultra low battery), 2fps idle warmup
         renderTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
                 self.frameTick += 1.0 / 15.0
-                if self.isPiPActive || Int(self.frameTick * 15) % 8 == 0 {
+                if self.isPiPActive || Int(self.frameTick * 15) % 5 == 0 {
                     self.enqueueFrame()
                 }
             }
+        }
+        if let t = renderTimer {
+            RunLoop.main.add(t, forMode: .common)
         }
     }
 
     private func enqueueFrame() {
         if displayLayer.status == .failed {
             displayLayer.flush()
+            configureTimebase()
         }
         guard let pixelBuffer = renderPetPixelBuffer(width: 480, height: 320, t: frameTick) else { return }
         var formatDesc: CMVideoFormatDescription?
@@ -106,9 +174,10 @@ final class PiPPetController: NSObject, ObservableObject {
             formatDescriptionOut: &formatDesc
         ) == noErr, let desc = formatDesc else { return }
 
+        let now = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: 1, timescale: 15),
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+            presentationTimeStamp: now,
             decodeTimeStamp: .invalid
         )
         var sampleBuffer: CMSampleBuffer?
@@ -131,12 +200,14 @@ final class PiPPetController: NSObject, ObservableObject {
         displayLayer.enqueue(sb)
     }
 
-    /// Renders Yududu (faithful to user's artwork) + live subtitle card directly into a BGRA CVPixelBuffer.
+    /// Renders Yududu + live subtitle card into an IOSurface-backed BGRA CVPixelBuffer
+    /// (kCVPixelBufferIOSurfacePropertiesKey is mandatory for cross-process SpringBoard PiP!).
     private func renderPetPixelBuffer(width: Int, height: Int, t: Double) -> CVPixelBuffer? {
         var pb: CVPixelBuffer?
         let attrs: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
         ]
         guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb) == kCVReturnSuccess,
               let buffer = pb else { return nil }
@@ -153,15 +224,12 @@ final class PiPPetController: NSObject, ObservableObject {
             bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else { return nil }
 
-        // Flip to standard top-left UIKit coordinates
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: 1, y: -1)
 
         UIGraphicsPushContext(ctx)
         defer { UIGraphicsPopContext() }
 
-        let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        // Ink & Paper / Ink & Charcoal PiP canvas
         let bgColors: [CGColor] = isDark
             ? [UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1).cgColor, UIColor(red: 0.13, green: 0.15, blue: 0.19, alpha: 1).cgColor]
             : [UIColor(red: 0.94, green: 0.97, blue: 1.0, alpha: 1).cgColor, UIColor(red: 0.85, green: 0.92, blue: 0.98, alpha: 1).cgColor]
@@ -169,7 +237,6 @@ final class PiPPetController: NSObject, ObservableObject {
             ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: width, y: height), options: [])
         }
 
-        // Animated Yududu on left half
         let bobY: CGFloat
         let tilt: CGFloat
         switch currentState {
@@ -199,16 +266,14 @@ final class PiPPetController: NSObject, ObservableObject {
         Self.drawYududu(in: ctx, state: currentState, t: t, scale: 1.08)
         ctx.restoreGState()
 
-        // Right-side live speech card
         let cardRect = CGRect(x: 215, y: 34, width: 244, height: 252)
         let cardPath = UIBezierPath(roundedRect: cardRect, cornerRadius: 24)
-        (isDark ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 1, alpha: 0.82)).setFill()
+        (isDark ? UIColor(white: 1, alpha: 0.09) : UIColor(white: 1, alpha: 0.86)).setFill()
         cardPath.fill()
 
         let accent = isDark ? UIColor(red: 0.49, green: 0.62, blue: 0.97, alpha: 1) : UIColor(red: 0.23, green: 0.40, blue: 0.96, alpha: 1)
         let titleColor = isDark ? UIColor(red: 0.95, green: 0.95, blue: 0.93, alpha: 1) : UIColor(red: 0.09, green: 0.10, blue: 0.11, alpha: 1)
         let bodyColor = isDark ? UIColor(red: 0.88, green: 0.88, blue: 0.85, alpha: 1) : UIColor(red: 0.16, green: 0.18, blue: 0.21, alpha: 1)
-        let mutedColor = isDark ? UIColor(white: 0.65, alpha: 1) : UIColor(white: 0.45, alpha: 1)
 
         let header = "\(petName) · \(currentState.label)"
         header.draw(in: CGRect(x: 233, y: 52, width: 208, height: 28), withAttributes: [
@@ -231,12 +296,9 @@ final class PiPPetController: NSObject, ObservableObject {
             .foregroundColor: accent,
         ])
 
-        // Tiny subtle status dot
-        ctx.setFillColor(mutedColor.cgColor)
         return buffer
     }
 
-    /// Vector CoreGraphics Yududu renderer (matches user's reference artwork 1:1).
     static func drawYududu(in ctx: CGContext, state: PetAnimState, t: Double, scale: CGFloat) {
         ctx.saveGState()
         ctx.scaleBy(x: scale, y: scale)
@@ -247,7 +309,6 @@ final class PiPPetController: NSObject, ObservableObject {
         let bellyColor = UIColor(red: 0.95, green: 0.93, blue: 0.88, alpha: 1)
         let blushColor = UIColor(red: 0.95, green: 0.64, blue: 0.50, alpha: 0.72)
 
-        // Tail fin
         let tailWag = CGFloat(sin(t * (state == .walk || state == .happy ? 9 : 3))) * 5
         let tail = UIBezierPath()
         tail.move(to: CGPoint(x: 42, y: 18))
@@ -258,7 +319,6 @@ final class PiPPetController: NSObject, ObservableObject {
         finColor.setFill(); tail.fill()
         outline.setStroke(); tail.lineWidth = 3.5; tail.stroke()
 
-        // Dorsal fin
         let dorsal = UIBezierPath()
         dorsal.move(to: CGPoint(x: 24, y: -56))
         dorsal.addQuadCurve(to: CGPoint(x: 56, y: 4), controlPoint: CGPoint(x: 58, y: -36))
@@ -267,28 +327,23 @@ final class PiPPetController: NSObject, ObservableObject {
         finColor.setFill(); dorsal.fill()
         outline.setStroke(); dorsal.lineWidth = 3.2; dorsal.stroke()
 
-        // Feet
         for fx in [-20.0, 20.0] {
             let foot = UIBezierPath(ovalIn: CGRect(x: fx - 13, y: 54, width: 26, height: 12))
             finColor.setFill(); foot.fill()
             outline.setStroke(); foot.lineWidth = 3; foot.stroke()
         }
 
-        // Plump body
         let body = UIBezierPath(ovalIn: CGRect(x: -54, y: -64, width: 108, height: 124))
         bodyColor.setFill(); body.fill()
         outline.setStroke(); body.lineWidth = 4; body.stroke()
 
-        // Cream belly
         let belly = UIBezierPath(ovalIn: CGRect(x: -36, y: 0, width: 72, height: 54))
         bellyColor.setFill(); belly.fill()
 
-        // Blush cheeks
         blushColor.setFill()
         UIBezierPath(ovalIn: CGRect(x: -44, y: -2, width: 20, height: 13)).fill()
         UIBezierPath(ovalIn: CGRect(x: 24, y: -2, width: 20, height: 13)).fill()
 
-        // Eyes
         let blink = state != .sleep && fmod(t, 4.0) > 3.85
         if state == .sleep || blink {
             outline.setStroke()
@@ -318,7 +373,6 @@ final class PiPPetController: NSObject, ObservableObject {
                 UIColor.white.setFill()
                 UIBezierPath(ovalIn: CGRect(x: ex - 2, y: -18, width: 5, height: 5)).fill()
 
-                // Half eyelid
                 let lid = UIBezierPath()
                 lid.move(to: CGPoint(x: ex - 14, y: -18))
                 lid.addQuadCurve(to: CGPoint(x: ex + 14, y: -18), controlPoint: CGPoint(x: ex, y: -26))
@@ -330,7 +384,6 @@ final class PiPPetController: NSObject, ObservableObject {
             }
         }
 
-        // Mouth
         outline.setStroke()
         if state == .talk {
             let openH = 6 + abs(CGFloat(sin(t * 14))) * 8
@@ -344,7 +397,6 @@ final class PiPPetController: NSObject, ObservableObject {
             mouth.lineWidth = 3.2; mouth.lineCapStyle = .round; mouth.stroke()
         }
 
-        // Cord + Gold Gear Pendant
         let cord = UIBezierPath()
         cord.move(to: CGPoint(x: -48, y: -4))
         cord.addQuadCurve(to: CGPoint(x: 48, y: -4), controlPoint: CGPoint(x: 0, y: 34))
@@ -374,12 +426,31 @@ final class PiPPetController: NSObject, ObservableObject {
 }
 
 extension PiPPetController: AVPictureInPictureControllerDelegate {
+    nonisolated func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            self.lastError = nil
+        }
+    }
+
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in self.isPiPActive = true }
+        Task { @MainActor in
+            self.isPiPActive = true
+            self.onStatusMessage?("画中画已弹出！现在切到主屏幕或小红书也会一直浮在最前面")
+        }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        Task { @MainActor in
+            self.isPiPActive = false
+            self.lastError = "画中画启动失败：\(error.localizedDescription)"
+            self.onStatusMessage?(self.lastError!)
+        }
     }
 
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor in self.isPiPActive = false }
+        Task { @MainActor in
+            self.isPiPActive = false
+        }
     }
 
     nonisolated func pictureInPictureController(
@@ -419,21 +490,50 @@ extension PiPPetController: AVPictureInPictureSampleBufferPlaybackDelegate {
     }
 }
 
-/// Invisible 1x1pt host view that attaches `PiPPetController.displayLayer` to the active window hierarchy
-/// so iOS permits Picture-in-Picture to start cleanly at any moment.
-struct PiPHostView: UIViewRepresentable {
-    let displayLayer: AVSampleBufferDisplayLayer
+/// Real on-screen UIView host (alpha = 1.0, attached to key window) so iOS SpringBoard
+/// immediately marks `isPictureInPicturePossible = true` and animates PiP out cleanly.
+final class PiPLayerHostUIView: UIView {
+    var displayLayer: AVSampleBufferDisplayLayer?
+    var onAttachedToWindow: (() -> Void)?
 
-    func makeUIView(context: Context) -> UIView {
-        let v = UIView(frame: CGRect(x: 0, y: 0, width: 120, height: 80))
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        displayLayer?.frame = bounds
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            onAttachedToWindow?()
+        }
+    }
+}
+
+struct PiPHostView: UIViewRepresentable {
+    let controller: PiPPetController
+
+    func makeUIView(context: Context) -> PiPLayerHostUIView {
+        let v = PiPLayerHostUIView(frame: CGRect(x: 0, y: 0, width: 60, height: 40))
         v.backgroundColor = .clear
         v.isUserInteractionEnabled = false
-        displayLayer.frame = v.bounds
-        v.layer.addSublayer(displayLayer)
+        v.clipsToBounds = true
+        v.layer.cornerRadius = 8
+        let dl = controller.displayLayer
+        dl.frame = v.bounds
+        v.displayLayer = dl
+        v.layer.addSublayer(dl)
+        v.onAttachedToWindow = { [weak controller] in
+            Task { @MainActor in
+                controller?.attachToWindowIfNeeded()
+            }
+        }
         return v
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        displayLayer.frame = uiView.bounds
+    func updateUIView(_ uiView: PiPLayerHostUIView, context: Context) {
+        controller.displayLayer.frame = uiView.bounds
+        if uiView.window != nil {
+            controller.attachToWindowIfNeeded()
+        }
     }
 }
